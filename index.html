@@ -266,6 +266,54 @@
   var stars = [];
   for (var i = 0; i < 90; i++) stars.push({ x: Math.random() * IMG_W, y: Math.random() * 1500, r: 2 + Math.random() * 4, ph: Math.random() * 6.28, sp: 0.5 + Math.random() * 1.5 });
 
+
+  // ---------- Flags (gentle wind ripple) ----------
+  var FLAGS = [
+    { x: 249, y: 1754, w: 76, h: 286, pole: 253, name: "flag1", ph: 0 },
+    { x: 449, y: 1809, w: 78, h: 271, pole: 453, name: "flag2", ph: 1.7 }
+  ];
+  FLAGS.forEach(function (f) {
+    f.day = new Image(); f.day.src = f.name + "_day.png";
+    f.night = new Image(); f.night.src = f.name + "_night.png";
+    f.dark = null;
+    f.day.onload = function () {           // darker copy used for the moving fold shadows
+      var c = document.createElement("canvas"); c.width = f.w; c.height = f.h;
+      var g = c.getContext("2d"); g.drawImage(f.day, 0, 0);
+      g.globalCompositeOperation = "source-atop"; g.fillStyle = "rgba(10,15,40,.75)"; g.fillRect(0, 0, f.w, f.h);
+      f.dark = c;
+    };
+  });
+  var STRIP = 2;
+  function drawFlags(t) {
+    var gust = 0.65 + 0.35 * Math.sin(t * 0.21) * Math.sin(t * 0.13 + 1);
+    for (var n = 0; n < FLAGS.length; n++) {
+      var f = FLAGS[n];
+      if (!f.day.complete || !f.day.naturalWidth) continue;
+      var off = f.pole - f.x;                // where the flag meets the pole inside the image
+      var span = f.w - off;
+      for (var sx = 0; sx < f.w; sx += STRIP) {
+        var d = Math.max(0, sx - off), u = d / span;
+        var phase = d / 55 * 6.2832 - t * 2.8 + f.ph;
+        var amp = 6 * gust * Math.pow(u, 1.3);
+        var dy = amp * Math.sin(phase);
+        var dx = 1.6 * gust * u * Math.sin(t * 1.7 + f.ph) ;
+        var X = f.x + sx + dx, Y = f.y + dy;
+        ctx.globalAlpha = 1;
+        ctx.drawImage(f.day, sx, 0, STRIP, f.h, X, Y, STRIP + 0.7, f.h);
+        if (nightF > 0.02 && f.night.complete && f.night.naturalWidth) {
+          ctx.globalAlpha = nightF;
+          ctx.drawImage(f.night, sx, 0, STRIP, f.h, X, Y, STRIP + 0.7, f.h);
+        }
+        var shade = Math.max(0, Math.cos(phase)) * 0.38 * Math.sqrt(u) * gust;
+        if (shade > 0.02 && f.dark) {
+          ctx.globalAlpha = shade;
+          ctx.drawImage(f.dark, sx, 0, STRIP, f.h, X, Y, STRIP + 0.7, f.h);
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
   // ---------- Day / night ----------
   var dayImg = document.getElementById("day"), nightImg = document.getElementById("night"), glowEl = document.getElementById("glow");
   var nightF = 0, lastNightF = -1, sunAlt = 0;
@@ -302,6 +350,9 @@
         ctx.drawImage(flakeSprite, s.x - s.r, s.y - s.r, s.r * 2, s.r * 2);
       }
     }
+
+    // flags
+    drawFlags(t);
 
     // piles
     ctx.globalAlpha = 1;
