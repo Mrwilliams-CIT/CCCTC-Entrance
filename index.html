@@ -149,6 +149,17 @@
   addTree(1456, 2330, 2555, 66);
   addTree(1626, 2360, 2610, 74);
   addTree(1980, 2320, 2620, 86);
+  // Each bulb breathes softly; now and then one sparkles bright for a moment
+  function twinkle(b, t) {
+    if (b.next === undefined) b.next = t + Math.random() * 10;
+    var v = 0.5 + 0.5 * (0.5 + 0.5 * Math.sin(t * b.sp * 1.6 + b.ph));
+    if (t > b.next) {
+      var k = (t - b.next) / 0.35;
+      if (k < 1) v += 0.8 * Math.sin(k * Math.PI);
+      else b.next = t + 3 + Math.random() * 12;
+    }
+    return v;
+  }
   // Order bulbs from the front door outward, so they switch on like a wave
   bulbs.forEach(function (b) { b.dist = Math.hypot(b.x - 935, b.y - 2350); });
   var maxDist = Math.max.apply(null, bulbs.map(function (b) { return b.dist; }));
@@ -314,6 +325,110 @@
     ctx.globalAlpha = 1;
   }
 
+
+  // ---------- Festive animals ----------
+  var animFast = params.get("animals") === "fast";       // ?animals=fast  for testing
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+  function loadImg(src) { var i = new Image(); i.src = src; return i; }
+  var birdImgs = [loadImg("cardinal0.png"), loadImg("cardinal1.png")];
+  var bunnyImgs = [loadImg("bunny0.png"), loadImg("bunny1.png")];
+  var sleighImg = loadImg("sleigh.png");
+  var noseGlow = sprite(128, [[0, "rgba(255,240,230,1)"], [0.15, "rgba(255,60,40,1)"], [0.45, "rgba(255,40,30,.35)"], [1, "rgba(255,30,20,0)"]]);
+  var sparkSprite = sprite(64, [[0, "rgba(255,255,230,1)"], [0.3, "rgba(255,220,120,.7)"], [1, "rgba(255,200,80,0)"]]);
+  var nightCopies = [];
+  function nightCopy(img) {                 // moonlit version of a sprite, made once
+    if (img._night) return img._night;
+    if (!img.complete || !img.naturalWidth) return null;
+    var c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    var g = c.getContext("2d"); g.drawImage(img, 0, 0);
+    g.globalCompositeOperation = "source-atop"; g.fillStyle = "rgba(14,24,70,.55)"; g.fillRect(0, 0, c.width, c.height);
+    img._night = c; return c;
+  }
+  function drawSprite(img, x, y, w, flip, ay, nightAmt) {
+    if (!img.complete || !img.naturalWidth) return;
+    var h = w * img.naturalHeight / img.naturalWidth;
+    ctx.save(); ctx.translate(x, y); if (flip) ctx.scale(-1, 1);
+    ctx.globalAlpha = 1; ctx.drawImage(img, -w / 2, -h * ay, w, h);
+    if (nightAmt > 0.02) { var n = nightCopy(img); if (n) { ctx.globalAlpha = nightAmt; ctx.drawImage(n, -w / 2, -h * ay, w, h); } }
+    ctx.restore(); ctx.globalAlpha = 1;
+  }
+
+  var tNowS = performance.now() / 1000;
+  var birds = [], nextBird = tNowS + (animFast ? 2 : rnd(12, 30));
+  var bunny = null, nextBunny = tNowS + (animFast ? 3 : rnd(30, 70));
+  var sleigh = null, nextSleigh = tNowS + (animFast ? 4 : rnd(40, 90)), sparks = [];
+
+  function spawnBird(t) {
+    var dir = Math.random() < 0.5 ? 1 : -1, y = rnd(1300, 1950), sp = rnd(620, 820);
+    var n = Math.random() < 0.3 ? 2 : 1;
+    for (var i = 0; i < n; i++) birds.push({ dir: dir, x: dir > 0 ? -180 - i * 260 : IMG_W + 180 + i * 260, y: y + i * 70, sp: sp, t0: t, ph: Math.random() * 6, w: rnd(210, 250) });
+  }
+  function updateBirds(t, dt) {
+    if (t > nextBird) { spawnBird(t); nextBird = t + (animFast ? rnd(4, 7) : rnd(45, 100)); }
+    for (var i = birds.length - 1; i >= 0; i--) {
+      var b = birds[i], age = t - b.t0;
+      b.x += b.dir * b.sp * dt;
+      var glide = (age % 3.2) > 2.6;                 // flap, flap, flap ... glide
+      var frameI = glide ? 0 : (Math.floor(age * 9 + b.ph) % 2);
+      var y = b.y + 35 * Math.sin(age * 2.3 + b.ph) + (frameI ? 5 : -3);
+      drawSprite(birdImgs[frameI], b.x, y, b.w, b.dir < 0, 0.5, nightF * 0.9);
+      if ((b.dir > 0 && b.x > IMG_W + 300) || (b.dir < 0 && b.x < -300)) birds.splice(i, 1);
+    }
+  }
+
+  function updateBunny(t, dt) {
+    if (!bunny && t > nextBunny) {
+      var dir = Math.random() < 0.5 ? 1 : -1;
+      bunny = { dir: dir, x: dir > 0 ? -220 : IMG_W + 220, y: rnd(3150, 3420), state: "hop", st: t, pause: 0 };
+    }
+    if (!bunny) return;
+    var HOP = 0.45, DIST = 260, age = t - bunny.st, lift = 0, frameI = 0;
+    if (bunny.state === "hop") {
+      var k = Math.min(1, age / HOP);
+      lift = Math.sin(k * Math.PI) * 100; frameI = 1;
+      if (k >= 1) {
+        bunny.x += bunny.dir * DIST; bunny.state = "sit"; bunny.st = t;
+        bunny.pause = Math.random() < 0.2 ? rnd(2, 3.5) : rnd(0.25, 1.1);
+      }
+    } else if (age > bunny.pause) { bunny.state = "hop"; bunny.st = t; }
+    var x = bunny.x + (bunny.state === "hop" ? bunny.dir * DIST * Math.min(1, age / HOP) : 0);
+    var scale = bunny.y / 3300, w = (frameI ? 330 : 245) * scale;
+    // soft shadow on the snow
+    ctx.globalAlpha = 0.18 * (1 - lift / 200); ctx.fillStyle = "rgb(40,60,110)";
+    ctx.beginPath(); ctx.ellipse(x, bunny.y + 4, 110 * scale, 20 * scale, 0, 0, 6.2832); ctx.fill();
+    drawSprite(bunnyImgs[frameI], x, bunny.y - lift, w, bunny.dir < 0, 1, nightF * 0.85);
+    if ((bunny.dir > 0 && x > IMG_W + 300) || (bunny.dir < 0 && x < -300)) {
+      bunny = null; nextBunny = t + (animFast ? rnd(5, 8) : rnd(70, 150));
+    }
+  }
+
+  function updateSleigh(t, dt) {
+    if (!sleigh && t > nextSleigh) {
+      if (nightF > 0.6) sleigh = { t0: t, dur: 13 };
+      else nextSleigh = t + 60;                       // only at night; check again later
+    }
+    // sparkle trail
+    for (var i = sparks.length - 1; i >= 0; i--) {
+      var p = sparks[i], a = 1 - (t - p.t0) / p.life;
+      if (a <= 0) { sparks.splice(i, 1); continue; }
+      p.y += 30 * dt;
+      ctx.globalAlpha = a * 0.9; ctx.drawImage(sparkSprite, p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+    }
+    ctx.globalAlpha = 1;
+    if (!sleigh) return;
+    var k = (t - sleigh.t0) / sleigh.dur;
+    if (k >= 1) { sleigh = null; nextSleigh = t + (animFast ? 8 : rnd(150, 300)); return; }
+    var W = 900, x = -W + k * (IMG_W + 2 * W), y = 1480 - k * 260 + 22 * Math.sin(t * 2.4);
+    drawSprite(sleighImg, x, y, W, false, 0.5, nightF * 0.3);
+    var sc = W / 1200, H = 365 * sc;
+    var nx = x - W / 2 + 1184 * sc, ny = y - H / 2 + 99 * sc;
+    ctx.globalCompositeOperation = "lighter";
+    ctx.globalAlpha = 0.75 + 0.25 * Math.sin(t * 9);
+    ctx.drawImage(noseGlow, nx - 45, ny - 45, 90, 90);
+    ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+    if (sparks.length < 90 && Math.random() < 0.8) sparks.push({ x: x - W / 2 + rnd(0, 120), y: y + rnd(0, H * 0.4), r: rnd(6, 14), t0: t, life: rnd(1, 2) });
+  }
+
   // ---------- Day / night ----------
   var dayImg = document.getElementById("day"), nightImg = document.getElementById("night"), glowEl = document.getElementById("glow");
   var nightF = 0, lastNightF = -1, sunAlt = 0;
@@ -351,7 +466,8 @@
       }
     }
 
-    // flags
+    // Santa's sleigh (night only), then flags
+    updateSleigh(t, dt);
     drawFlags(t);
 
     // piles
@@ -368,9 +484,9 @@
       var b = bulbs[i];
       var wave = lightsOn ? smooth(0, 0.25, since * 1.4 - b.dist / maxDist) : 1 - smooth(0, 0.3, since * 2 - b.dist / maxDist * 0.5);
       if (wave <= 0.01) continue;
-      var tw = 0.78 + 0.22 * Math.sin(t * b.sp * 2 + b.ph);
-      var gs = 74 * b.size;
-      ctx.globalAlpha = wave * tw * glowBoost;
+      var tw = twinkle(b, t);
+      var gs = 74 * b.size * (0.85 + 0.25 * tw);
+      ctx.globalAlpha = Math.min(1, wave * tw * glowBoost);
       ctx.drawImage(glowSprites[b.c], b.x - gs / 2, b.y - gs / 2, gs, gs);
     }
     // star on the pillar
@@ -385,10 +501,15 @@
     for (var i = 0; i < bulbs.length; i++) {
       var b = bulbs[i], c = BULB_COLORS[b.c], r = 6.5 * b.size;
       var lit = lightsOn ? smooth(0, 0.25, since * 1.4 - b.dist / maxDist) : 1 - smooth(0, 0.3, since * 2 - b.dist / maxDist * 0.5);
+      lit *= 0.55 + 0.45 * Math.min(1, twinkle(b, t));
       var k = 0.35 + 0.65 * lit;
       ctx.fillStyle = "rgb(" + Math.round(c[0] * k + 255 * lit * 0.25) + "," + Math.round(c[1] * k + 255 * lit * 0.25) + "," + Math.round(c[2] * k + 255 * lit * 0.25) + ")";
       ctx.beginPath(); ctx.ellipse(b.x, b.y + r * 0.4, r * 0.75, r * 1.15, 0, 0, 6.2832); ctx.fill();
     }
+
+    // cardinal and bunny
+    updateBirds(t, dt);
+    updateBunny(t, dt);
 
     // falling snow
     var wind = 25 * Math.sin(t * 0.13) + 15 * Math.sin(t * 0.37);

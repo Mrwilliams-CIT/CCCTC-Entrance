@@ -3,7 +3,8 @@
 Interactive claymation winter scene of the CCCTC front entrance for the portrait 4K screen (OptiSigns).
 
 - Day and night fade by the real sun position in Lisbon, Ohio
-- Christmas lights stay on all the time
+- Christmas lights stay on all the time and twinkle, with random sparkles
+- A cardinal flies through about every minute, a bunny hops across the snow every couple of minutes, and Santa's sleigh crosses the sky at night
 - Both flags ripple gently in the wind
 - Snow falls nonstop and slowly piles up, then melts and starts over
 - Top third of the screen is open sky for the OptiSigns time and weather
@@ -13,3 +14,4 @@ Test options (add to the end of the address):
 - `?speed=600` fast clock
 - `?fill=50` piles fill faster
 - `?debug=1` show sun and snow status
+- `?animals=fast` animals show up every few seconds
