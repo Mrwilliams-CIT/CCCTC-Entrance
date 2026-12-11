@@ -353,10 +353,36 @@
     ctx.restore(); ctx.globalAlpha = 1;
   }
 
+  // Schedule tied to the real clock, so reloading the page does not reset it.
+  // Each animal gets one visit per time slot, at a fixed "random" minute inside that slot.
+  function hash01(n, salt) { var x = Math.sin(n * 127.1 + salt * 311.7) * 43758.5453; return x - Math.floor(x); }
+  function makeSchedule(periodMin, jitterMin, offsetMin, salt) {
+    return { period: periodMin * 60000, jitter: jitterMin * 60000, offset: offsetMin * 60000, salt: salt, last: null };
+  }
+  function due(sch) {
+    var ms = now().getTime(), idx = Math.floor(ms / sch.period);
+    var fireAt = idx * sch.period + sch.offset + hash01(idx, sch.salt) * sch.jitter;
+    if (sch.last !== idx && ms >= fireAt && ms - fireAt < 90000) { sch.last = idx; return true; }
+    return false;
+  }
+  var birdSch = makeSchedule(12.5, 2.5, 0, 1);    // gaps of 10 to 15 minutes
+  var bunnySch = makeSchedule(25, 5, 0, 2);       // gaps of 20 to 30 minutes
+  var sleighSch = makeSchedule(60, 20, 20, 3);    // once an hour, between :20 and :40
   var tNowS = performance.now() / 1000;
-  var birds = [], nextBird = tNowS + (animFast ? 2 : rnd(12, 30));
-  var bunny = null, nextBunny = tNowS + (animFast ? 3 : rnd(30, 70));
-  var sleigh = null, nextSleigh = tNowS + (animFast ? 4 : rnd(40, 90)), sparks = [];
+  var birds = [], nextBird = tNowS + 2;
+  var bunny = null, nextBunny = tNowS + 3;
+  var sleigh = null, nextSleigh = tNowS + 4, sparks = [];
+  function timeFor(kind, t) {
+    if (animFast) {
+      if (kind === "bird" && t > nextBird) { nextBird = t + rnd(4, 7); return true; }
+      if (kind === "bunny" && t > nextBunny) { nextBunny = t + rnd(5, 8); return true; }
+      if (kind === "sleigh" && t > nextSleigh) { nextSleigh = t + 8; return true; }
+      return false;
+    }
+    var hit = due(kind === "bird" ? birdSch : kind === "bunny" ? bunnySch : sleighSch);
+    if (hit && params.get("debug")) console.log("ANIMAL " + kind + " " + now().toLocaleTimeString());
+    return hit;
+  }
 
   function spawnBird(t) {
     var dir = Math.random() < 0.5 ? 1 : -1, y = rnd(1300, 1950), sp = rnd(620, 820);
@@ -364,7 +390,7 @@
     for (var i = 0; i < n; i++) birds.push({ dir: dir, x: dir > 0 ? -180 - i * 260 : IMG_W + 180 + i * 260, y: y + i * 70, sp: sp, t0: t, ph: Math.random() * 6, w: rnd(210, 250) });
   }
   function updateBirds(t, dt) {
-    if (t > nextBird) { spawnBird(t); nextBird = t + (animFast ? rnd(4, 7) : rnd(45, 100)); }
+    if (timeFor("bird", t)) spawnBird(t);
     for (var i = birds.length - 1; i >= 0; i--) {
       var b = birds[i], age = t - b.t0;
       b.x += b.dir * b.sp * dt;
@@ -377,7 +403,7 @@
   }
 
   function updateBunny(t, dt) {
-    if (!bunny && t > nextBunny) {
+    if (!bunny && timeFor("bunny", t)) {
       var dir = Math.random() < 0.5 ? 1 : -1;
       bunny = { dir: dir, x: dir > 0 ? -220 : IMG_W + 220, y: rnd(3150, 3420), state: "hop", st: t, pause: 0 };
     }
@@ -398,15 +424,12 @@
     ctx.beginPath(); ctx.ellipse(x, bunny.y + 4, 110 * scale, 20 * scale, 0, 0, 6.2832); ctx.fill();
     drawSprite(bunnyImgs[frameI], x, bunny.y - lift, w, bunny.dir < 0, 1, nightF * 0.85);
     if ((bunny.dir > 0 && x > IMG_W + 300) || (bunny.dir < 0 && x < -300)) {
-      bunny = null; nextBunny = t + (animFast ? rnd(5, 8) : rnd(70, 150));
+      bunny = null;
     }
   }
 
   function updateSleigh(t, dt) {
-    if (!sleigh && t > nextSleigh) {
-      if (nightF > 0.6) sleigh = { t0: t, dur: 13 };
-      else nextSleigh = t + 60;                       // only at night; check again later
-    }
+    if (!sleigh && timeFor("sleigh", t) && nightF > 0.6) sleigh = { t0: t, dur: 13 };   // after dark only
     // sparkle trail
     for (var i = sparks.length - 1; i >= 0; i--) {
       var p = sparks[i], a = 1 - (t - p.t0) / p.life;
@@ -417,7 +440,7 @@
     ctx.globalAlpha = 1;
     if (!sleigh) return;
     var k = (t - sleigh.t0) / sleigh.dur;
-    if (k >= 1) { sleigh = null; nextSleigh = t + (animFast ? 8 : rnd(150, 300)); return; }
+    if (k >= 1) { sleigh = null; return; }
     var W = 900, x = -W + k * (IMG_W + 2 * W), y = 1480 - k * 260 + 22 * Math.sin(t * 2.4);
     drawSprite(sleighImg, x, y, W, false, 0.5, nightF * 0.3);
     var sc = W / 1200, H = 365 * sc;
