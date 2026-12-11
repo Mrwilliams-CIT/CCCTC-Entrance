@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>CCCTC Winter Entrance</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1530; }
+  body { touch-action: manipulation; -webkit-user-select: none; user-select: none; cursor: default; }
+  #stage { position: fixed; inset: 0; }
+  .bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+  #night { opacity: 0; }
+  #glow { position: absolute; inset: 0; pointer-events: none; opacity: 0;
+    background: linear-gradient(to bottom, rgba(255,140,90,0) 0%, rgba(255,140,90,0) 22%, rgba(255,150,100,.55) 44%, rgba(255,190,140,.25) 52%, rgba(255,190,140,0) 60%); }
+  #fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #debug { position: absolute; left: 1vh; bottom: 1vh; font: 1.4vh monospace; color: #fff;
+    background: rgba(0,0,0,.55); padding: .6vh 1vh; border-radius: .6vh; display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <img id="day" class="bg" src="day.jpg" alt="">
+  <img id="night" class="bg" src="night.jpg" alt="">
+  <div id="glow"></div>
+  <canvas id="fx"></canvas>
+  <div id="debug"></div>
+</div>
+<script>
+(function () {
+  "use strict";
+
+  // ---------- Settings ----------
+  var LAT = 40.772, LON = -80.768;     // Lisbon, Ohio
+  var IMG_W = 2160, IMG_H = 3840;      // art size, every coordinate below uses it
+  var MAX_RENDER_W = 1080;             // canvas pixel width cap (keeps the Pi 5 smooth)
+  var FPS = 30;
+  var FLAKES = 240;
+  var FILL_MINUTES = 25;               // time for the snow piles to fill up
+  var HOLD_MINUTES = 10;               // stay full this long, then melt and start again
+  var MELT_MINUTES = 3;
+
+  var params = new URLSearchParams(location.search);
+  var fixedTime = params.get("time");          // ?time=17:20  test a time of day
+  var clockSpeed = parseFloat(params.get("speed") || "1"); // ?speed=600  fast clock
+  var fillSpeed = parseFloat(params.get("fill") || "1");   // ?fill=20  faster piles
+  if (params.get("debug")) document.getElementById("debug").style.display = "block";
+
+  var startReal = Date.now();
+  function now() {
+    if (fixedTime) {
+      var p = fixedTime.split(":"), d = new Date();
+      d.setHours(+p[0], +(p[1] || 0), 0, 0);
+      return new Date(d.getTime() + (Date.now() - startReal) * clockSpeed);
+    }
+    return new Date(startReal + (Date.now() - startReal) * clockSpeed);
+  }
+
+  // ---------- Sun position (degrees above horizon) ----------
+  function sunAltitude(date) {
+    var rad = Math.PI / 180;
+    var d = date.getTime() / 86400000 + 2440587.5 - 2451545.0;
+    var g = (357.529 + 0.98560028 * d) * rad;
+    var q = 280.459 + 0.98564736 * d;
+    var L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * rad;
+    var e = (23.439 - 0.00000036 * d) * rad;
+    var ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L));
+    var dec = Math.asin(Math.sin(e) * Math.sin(L));
+    var gmst = (18.697374558 + 24.06570982441908 * d) % 24;
+    var lst = (gmst * 15 + LON) * rad;
+    var ha = lst - ra;
+    var lat = LAT * rad;
+    return Math.asin(Math.sin(lat) * Math.sin(dec) + Math.cos(lat) * Math.cos(dec) * Math.cos(ha)) / rad;
+  }
+  function smooth(a, b, x) { var t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+
+  // ---------- Canvas and mapping from art space to screen ----------
+  var cv = document.getElementById("fx"), ctx = cv.getContext("2d");
+  var pile = document.createElement("canvas"), pctx = pile.getContext("2d");
+  var view = { s: 1, ox: 0, oy: 0, r: 1, vw: 0, vh: 0 };
+  function resize() {
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var dpr = window.devicePixelRatio || 1;
+    var r = Math.min(dpr, MAX_RENDER_W / vw);
+    cv.width = pile.width = Math.round(vw * r);
+    cv.height = pile.height = Math.round(vh * r);
+    var s = Math.max(vw / IMG_W, vh / IMG_H);
+    view = { s: s, ox: (vw - IMG_W * s) / 2, oy: (vh - IMG_H * s) / 2, r: r, vw: vw, vh: vh };
+    pileDirty = true;
+  }
+  function artTransform(c) { c.setTransform(view.s * view.r, 0, 0, view.s * view.r, view.ox * view.r, view.oy * view.r); }
+  function screenToArt(x, y) { return { x: (x - view.ox) / view.s, y: (y - view.oy) / view.s }; }
+
+  // Pre-drawn glow dots
+  function sprite(size, stops) {
+    var c = document.createElement("canvas"); c.width = c.height = size;
+    var g = c.getContext("2d"), grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    stops.forEach(function (s) { grad.addColorStop(s[0], s[1]); });
+    g.fillStyle = grad; g.fillRect(0, 0, size, size); return c;
+  }
+  var flakeSprite = sprite(64, [[0, "rgba(255,255,255,1)"], [0.45, "rgba(255,255,255,.85)"], [1, "rgba(255,255,255,0)"]]);
+  var BULB_COLORS = [[255, 60, 50], [60, 220, 90], [70, 140, 255], [255, 190, 40], [255, 120, 220]];
+  var glowSprites = BULB_COLORS.map(function (c) {
+    return sprite(128, [[0, "rgba(255,255,240,1)"], [0.12, "rgba(" + c + ",1)"], [0.35, "rgba(" + c + ",.45)"], [1, "rgba(" + c + ",0)"]]);
+  });
+  var starGlow = sprite(256, [[0, "rgba(255,250,200,.95)"], [0.25, "rgba(255,215,90,.5)"], [1, "rgba(255,200,60,0)"]]);
+
+  // ---------- Christmas lights ----------
+  var bulbs = [];
+  function addString(points, spacing, sag, size) {
+    for (var i = 0; i < points.length - 1; i++) {
+      var a = points[i], b = points[i + 1];
+      var len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      var n = Math.max(1, Math.round(len / spacing));
+      for (var k = 0; k < n; k++) {
+        var t = k / n;
+        var x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
+        if (sag) {   // little scallops every 4 bulbs
+          var u = (k % 4) / 4; y += Math.sin(u * Math.PI) * sag;
+        }
+        bulbs.push({ x: x, y: y, size: size, c: bulbs.length % BULB_COLORS.length, ph: Math.random() * 6.28, sp: 0.6 + Math.random() * 1.2 });
+      }
+    }
+    var last = points[points.length - 1];
+    bulbs.push({ x: last[0], y: last[1], size: size, c: bulbs.length % BULB_COLORS.length, ph: Math.random() * 6.28, sp: 1 });
+  }
+  function addTree(cx, top, bottom, hw) {
+    var rows = 5;
+    for (var r = 0; r < rows; r++) {
+      var y0 = top + (bottom - top) * (0.18 + r * 0.16);
+      var w = hw * (0.25 + r * 0.19);
+      var count = 3 + r;
+      for (var k = 0; k <= count; k++) {
+        var t = k / count;
+        var x = cx - w + 2 * w * t;
+        var y = y0 + Math.sin(t * Math.PI) * 14 - (t - 0.5) * 18;
+        bulbs.push({ x: x, y: y, size: 0.6, c: (r + k) % BULB_COLORS.length, ph: Math.random() * 6.28, sp: 0.8 + Math.random() });
+      }
+    }
+  }
+  // Gutters, entrance canopy, wreath, small trees (positions match the art)
+  addString([[0, 2088], [1668, 2088]], 36, 16, 1);
+  addString([[1952, 2088], [2160, 2088]], 36, 16, 1);
+  addString([[694, 2540], [694, 2114], [1176, 2114], [1176, 2540]], 34, 0, 0.9);
+  for (var w = 0; w < 12; w++) {
+    var a = w / 12 * Math.PI * 2;
+    bulbs.push({ x: 951 + Math.cos(a) * 52, y: 2200 + Math.sin(a) * 52, size: 0.45, c: w % 5, ph: Math.random() * 6.28, sp: 1.3 });
+  }
+  addTree(588, 2335, 2580, 80);
+  addTree(1456, 2330, 2555, 66);
+  addTree(1626, 2360, 2610, 74);
+  addTree(1980, 2320, 2620, 86);
+  // Order bulbs from the front door outward, so they switch on like a wave
+  bulbs.forEach(function (b) { b.dist = Math.hypot(b.x - 935, b.y - 2350); });
+  var maxDist = Math.max.apply(null, bulbs.map(function (b) { return b.dist; }));
+
+  var lightsOn = true, lightsChangedAt = 0, manualUntil = 0;  // lights stay on all the time
+
+  // ---------- Snow piles ----------
+  // Each surface is a ledge where snow can build: x range, y of the ledge, max height (art px)
+  var BIN = 8;
+  var surfaces = [
+    { x0: 0, x1: 1668, y: 2080, max: 26 },      // left roof edge
+    { x0: 1952, x1: 2160, y: 2080, max: 26 },   // right roof edge
+    { x0: 690, x1: 1180, y: 2106, max: 42 },    // entrance canopy
+    { x0: 1676, x1: 1946, y: 1764, max: 34 },   // top of CCCTC pillar
+    { x0: 0, x1: 215, y: 2452, max: 16 },       // window sills
+    { x0: 1196, x1: 1378, y: 2456, max: 16 },
+    { x0: 1482, x1: 1662, y: 2312, max: 16 },
+    { x0: 1212, x1: 1402, y: 2494, max: 22 },   // bench seat
+    { x0: -40, x1: 2200, y: 3846, max: 230, front: true } // fresh drift along the bottom
+  ];
+  surfaces.forEach(function (s) {
+    s.n = Math.ceil((s.x1 - s.x0) / BIN) + 1;
+    s.h = new Float32Array(s.n);
+    s.bias = new Float32Array(s.n);
+    for (var i = 0; i < s.n; i++) {       // gentle humps so piles look natural, not flat
+      var t = i / (s.n - 1);
+      s.bias[i] = 0.55 + 0.45 * Math.sin(Math.PI * Math.min(1, t * 1.15)) + 0.12 * Math.sin(i * 0.9 + s.x0);
+      if (s.front) s.bias[i] = 0.55 + 0.3 * Math.sin(t * 7.3 + 1) + 0.15 * Math.sin(t * 19) ;
+    }
+  });
+  var pileDirty = true, lastPileDraw = 0;
+  var pileState = "fill", pileStateAt = Date.now();
+
+  function addSnow(s, x, amt) {
+    var i = Math.round((x - s.x0) / BIN);
+    for (var k = -3; k <= 3; k++) {
+      var j = i + k; if (j < 0 || j >= s.n) continue;
+      var f = 1 - Math.abs(k) / 4;
+      s.h[j] = Math.min(s.max * s.bias[j], s.h[j] + amt * f);
+    }
+    pileDirty = true;
+  }
+  function pileFullness() {
+    var tot = 0, cap = 0;
+    surfaces.forEach(function (s) { for (var i = 0; i < s.n; i++) { tot += s.h[i]; cap += s.max * s.bias[i]; } });
+    return tot / cap;
+  }
+  function updatePiles(dt, speedMul) {
+    var t = Date.now();
+    if (pileState === "fill") {
+      var rate = dt / (FILL_MINUTES * 60) * fillSpeed * speedMul;    // share of max per second
+      surfaces.forEach(function (s) {
+        for (var i = 0; i < s.n; i++) {
+          if (Math.random() < 0.08) s.h[i] = Math.min(s.max * s.bias[i], s.h[i] + s.max * s.bias[i] * rate * 12 * Math.random());
+        }
+      });
+      pileDirty = true;
+      if (pileFullness() > 0.97) { pileState = "hold"; pileStateAt = t; }
+    } else if (pileState === "hold") {
+      if (t - pileStateAt > HOLD_MINUTES * 60000 / fillSpeed) { pileState = "melt"; pileStateAt = t; }
+    } else {
+      var m = dt / (MELT_MINUTES * 60) * fillSpeed;
+      surfaces.forEach(function (s) { for (var i = 0; i < s.n; i++) s.h[i] = Math.max(0, s.h[i] - s.max * m * 1.1); });
+      pileDirty = true;
+      if (pileFullness() < 0.01) { pileState = "fill"; pileStateAt = t; }
+    }
+  }
+  function drawPiles(nightF) {
+    pctx.setTransform(1, 0, 0, 1, 0, 0);
+    pctx.clearRect(0, 0, pile.width, pile.height);
+    artTransform(pctx);
+    var top = mix([250, 252, 255], [178, 192, 230], nightF);
+    var low = mix([214, 224, 242], [120, 138, 186], nightF);
+    surfaces.forEach(function (s) {
+      var maxH = 0; for (var i = 0; i < s.n; i++) maxH = Math.max(maxH, s.h[i]);
+      if (maxH < 0.6) return;
+      pctx.beginPath();
+      pctx.moveTo(s.x0, s.y + 2);
+      for (var i = 0; i < s.n; i++) {
+        var R = s.front ? 14 : 3, sum = 0, wt = 0;
+        for (var k = -R; k <= R; k++) { var j = Math.min(s.n - 1, Math.max(0, i + k)), ww = R + 1 - Math.abs(k); sum += s.h[j] * ww; wt += ww; }
+        var hh = sum / wt;
+        pctx.lineTo(s.x0 + i * BIN, s.y - hh);
+      }
+      pctx.lineTo(s.x0 + (s.n - 1) * BIN, s.y + 2);
+      pctx.closePath();
+      var g = pctx.createLinearGradient(0, s.y - maxH, 0, s.y + 2);
+      g.addColorStop(0, "rgb(" + top + ")"); g.addColorStop(1, "rgb(" + low + ")");
+      pctx.fillStyle = g;
+      pctx.shadowColor = "rgba(20,30,60,.25)"; pctx.shadowBlur = 6 * view.s * view.r; pctx.shadowOffsetY = 2 * view.s * view.r;
+      pctx.fill();
+      pctx.shadowColor = "transparent";
+    });
+  }
+  function mix(a, b, t) { return [0, 1, 2].map(function (i) { return Math.round(a[i] + (b[i] - a[i]) * t); }).join(","); }
+
+  // ---------- Falling snow ----------
+  var flakes = [];
+  function newFlake(anyY) {
+    var layer = Math.random();               // 0 far ... 1 near
+    var z = layer < 0.55 ? 0 : layer < 0.9 ? 1 : 2;
+    var size = [7, 13, 24][z] * (0.7 + Math.random() * 0.6);
+    return {
+      x: Math.random() * (IMG_W + 400) - 200,
+      y: anyY ? Math.random() * IMG_H : -40 - Math.random() * 300,
+      z: z, size: size,
+      vy: [70, 120, 210][z] * (0.8 + Math.random() * 0.4),
+      sway: 20 + Math.random() * 40, ph: Math.random() * 6.28, fr: 0.4 + Math.random() * 0.8,
+      a: [0.55, 0.8, 0.9][z]
+    };
+  }
+  for (var i = 0; i < FLAKES; i++) flakes.push(newFlake(true));
+
+  // Stars for the night sky
+  var stars = [];
+  for (var i = 0; i < 90; i++) stars.push({ x: Math.random() * IMG_W, y: Math.random() * 1500, r: 2 + Math.random() * 4, ph: Math.random() * 6.28, sp: 0.5 + Math.random() * 1.5 });
+
+  // ---------- Day / night ----------
+  var dayImg = document.getElementById("day"), nightImg = document.getElementById("night"), glowEl = document.getElementById("glow");
+  var nightF = 0, lastNightF = -1, sunAlt = 0;
+  function updateSky() {
+    sunAlt = sunAltitude(now());
+    nightF = smooth(4, -7, sunAlt);                       // 0 = full day, 1 = full night
+    var dusk = Math.max(0, 1 - Math.abs(sunAlt + 1) / 6);  // warm sky near sunrise and sunset
+    nightImg.style.opacity = nightF.toFixed(3);
+    glowEl.style.opacity = (dusk * 0.6).toFixed(3);
+    if (Math.abs(nightF - lastNightF) > 0.02) { lastNightF = nightF; pileDirty = true; }
+  }
+
+  // ---------- Main loop ----------
+  var last = performance.now(), acc = 0, frameMs = 1000 / FPS;
+  function frame(tNow) {
+    requestAnimationFrame(frame);
+    var elapsed = tNow - last;
+    if (elapsed < frameMs - 2) return;
+    last = tNow;
+    var dt = Math.min(0.1, elapsed / 1000), t = tNow / 1000;
+
+    updatePiles(dt, 1);
+    if (pileDirty && tNow - lastPileDraw > 400) { drawPiles(nightF); pileDirty = false; lastPileDraw = tNow; }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    artTransform(ctx);
+
+    // stars
+    if (nightF > 0.05) {
+      for (var i = 0; i < stars.length; i++) {
+        var s = stars[i], tw = 0.5 + 0.5 * Math.sin(t * s.sp + s.ph);
+        ctx.globalAlpha = nightF * (0.35 + 0.55 * tw);
+        ctx.drawImage(flakeSprite, s.x - s.r, s.y - s.r, s.r * 2, s.r * 2);
+      }
+    }
+
+    // piles
+    ctx.globalAlpha = 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(pile, 0, 0);
+    artTransform(ctx);
+
+    // lights
+    var since = (performance.now() - lightsChangedAt) / 1000;
+    var glowBoost = 0.55 + 0.45 * nightF;
+    ctx.globalCompositeOperation = "lighter";
+    for (var i = 0; i < bulbs.length; i++) {
+      var b = bulbs[i];
+      var wave = lightsOn ? smooth(0, 0.25, since * 1.4 - b.dist / maxDist) : 1 - smooth(0, 0.3, since * 2 - b.dist / maxDist * 0.5);
+      if (wave <= 0.01) continue;
+      var tw = 0.78 + 0.22 * Math.sin(t * b.sp * 2 + b.ph);
+      var gs = 74 * b.size;
+      ctx.globalAlpha = wave * tw * glowBoost;
+      ctx.drawImage(glowSprites[b.c], b.x - gs / 2, b.y - gs / 2, gs, gs);
+    }
+    // star on the pillar
+    var starOn = lightsOn ? smooth(0, 1, since) : 1 - smooth(0, 0.5, since);
+    if (starOn > 0.01) {
+      ctx.globalAlpha = starOn * (0.75 + 0.25 * Math.sin(t * 1.7)) * glowBoost;
+      ctx.drawImage(starGlow, 1810 - 190, 1655 - 190, 380, 380);
+    }
+    ctx.globalCompositeOperation = "source-over";
+    // unlit bulbs stay visible as small dark dots on the wire
+    ctx.globalAlpha = 1;
+    for (var i = 0; i < bulbs.length; i++) {
+      var b = bulbs[i], c = BULB_COLORS[b.c], r = 6.5 * b.size;
+      var lit = lightsOn ? smooth(0, 0.25, since * 1.4 - b.dist / maxDist) : 1 - smooth(0, 0.3, since * 2 - b.dist / maxDist * 0.5);
+      var k = 0.35 + 0.65 * lit;
+      ctx.fillStyle = "rgb(" + Math.round(c[0] * k + 255 * lit * 0.25) + "," + Math.round(c[1] * k + 255 * lit * 0.25) + "," + Math.round(c[2] * k + 255 * lit * 0.25) + ")";
+      ctx.beginPath(); ctx.ellipse(b.x, b.y + r * 0.4, r * 0.75, r * 1.15, 0, 0, 6.2832); ctx.fill();
+    }
+
+    // falling snow
+    var wind = 25 * Math.sin(t * 0.13) + 15 * Math.sin(t * 0.37);
+    for (var i = 0; i < flakes.length; i++) {
+      var f = flakes[i];
+      f.y += f.vy * dt;
+      f.x += (wind * (0.6 + f.z * 0.4) + Math.sin(t * f.fr + f.ph) * f.sway) * dt;
+      // landing on a ledge (middle layer lands on the building, near layer on the bottom drift)
+      if (pileState === "fill") {
+        for (var k = 0; k < surfaces.length; k++) {
+          var s = surfaces[k];
+          if ((s.front ? f.z !== 2 : f.z !== 1) || f.x < s.x0 || f.x > s.x1) continue;
+          var hIdx = Math.round((f.x - s.x0) / BIN);
+          var top = s.y - s.h[Math.min(s.n - 1, Math.max(0, hIdx))];
+          if (f.y >= top - 3 && f.y - f.vy * dt < top - 3) {
+            if (Math.random() < (s.front ? 0.5 : 0.65)) { addSnow(s, f.x, f.size * 0.18 * fillSpeed); flakes[i] = newFlake(false); f = null; break; }
+          }
+        }
+        if (!f) continue;
+      }
+      if (f.y > IMG_H + 40 || f.x > IMG_W + 260 || f.x < -260) { flakes[i] = newFlake(false); continue; }
+      ctx.globalAlpha = f.a;
+      ctx.drawImage(flakeSprite, f.x - f.size / 2, f.y - f.size / 2, f.size, f.size);
+    }
+    ctx.globalAlpha = 1;
+
+    if (params.get("debug")) {
+      document.getElementById("debug").textContent = now().toLocaleTimeString() + "  sun " + sunAlt.toFixed(1) + "°  night " + nightF.toFixed(2) +
+        "  lights " + (lightsOn ? "on" : "off") + "  snow " + pileState + " " + Math.round(pileFullness() * 100) + "%";
+    }
+  }
+
+  window.addEventListener("resize", resize);
+  resize();
+  updateSky();
+  setInterval(updateSky, clockSpeed > 1 ? 200 : 20000);
+  requestAnimationFrame(frame);
+
+  // Reload once a day at 3 AM to keep the player fresh
+  setInterval(function () { var d = new Date(); if (d.getHours() === 3 && d.getMinutes() === 0) location.reload(); }, 60000);
+})();
+</script>
+</body>
+</html>
